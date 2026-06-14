@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <title>Pb-C Phase Diagram Thermodynamic Prediction Analyzer (Monochrome)</title>
+    <style>
+        /* 統一設定：英文優先使用 Times New Roman，中文優先使用 標楷體 */
+        * { 
+            margin: 0; 
+            padding: 0; 
+            box-sizing: border-box; 
+            font-family: "Times New Roman", "BiauKai", "DFKai-SB", Times, serif; 
+            color: #000; 
+        }
+        body { background-color: #fff; padding: 20px; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+        
+        .main-container { 
+            display: grid; 
+            grid-template-columns: 800px 320px; 
+            gap: 20px; 
+            background: #fff; 
+            padding: 30px; 
+            border: 2px solid #000; 
+        }
+
+        .chart-container { position: relative; border: 2px solid #000; background: #fff; }
+        #phaseCanvas { display: block; cursor: crosshair; }
+
+        .panel { display: flex; flex-direction: column; gap: 15px; }
+        .header h1 { font-size: 22px; border-bottom: 2px solid #000; padding-bottom: 5px; font-weight: bold; }
+        
+        /* 輸入區域 */
+        .input-group { background: #fff; padding: 15px; border: 1px solid #000; }
+        label { display: block; font-weight: bold; font-size: 13px; margin-bottom: 5px; }
+        input[type="number"], select { width: 100%; padding: 8px; font-size: 16px; font-weight: bold; border: 2px solid #000; margin-bottom: 10px; }
+
+        /* 中間資料顯示區域 */
+        .data-metadata {
+            font-size: 12px;
+            line-height: 1.5;
+            padding: 12px;
+            border-left: 3px solid #000;
+            background: #f9f9f9;
+        }
+        .data-metadata h3 { font-size: 14px; text-decoration: underline; margin-bottom: 5px; font-weight: bold; }
+        .data-metadata ul { list-style: none; padding-left: 5px; }
+        .data-metadata li { margin-bottom: 3px; }
+
+        /* 結果顯示區域 */
+        .res-display { margin-top: auto; border: 3px solid #000; padding: 15px; text-align: center; }
+        .res-display small { font-size: 11px; font-weight: bold; text-transform: uppercase; }
+        .res-display span { display: block; font-size: 18px; font-style: italic; margin-top: 5px; font-weight: bold; }
+        .res-display div { font-size: 13px; margin-top: 5px; text-align: left; line-height: 1.4; }
+    </style>
+</head>
+<body>
+
+<div class="main-container">
+    <div class="chart-container">
+        <canvas id="phaseCanvas" width="800" height="700"></canvas>
+    </div>
+
+    <div class="panel">
+        <div class="header">
+            <h1>Pb-C Analyzer</h1>
+            <p style="font-size: 12px;">Miedema-type Solvus Band Prediction</p>
+        </div>
+
+        <div class="input-group">
+            <label>Input: Carbon Content (wt%)</label>
+            <input type="number" id="cIn" value="0.0020" step="0.0001">
+            <label>Input: Temp (K)</label>
+            <input type="number" id="tIn" value="500" step="1">
+            
+            <label style="margin-top: 5px;">碳濃度軸顯示範圍</label>
+            <select id="xZoom">
+                <option value="0.02">0 ~ 0.02 wt%</option>
+                <option value="0.10">0 ~ 0.10 wt%</option>
+                <option value="1.00">0 ~ 1.00 wt%</option>
+            </select>
+        </div>
+
+        <div class="data-metadata">
+            <h3>熱力學評估依據</h3>
+            <ul>
+                <li><strong>類比系統：</strong>Ag-C, Cu-C, Bi-C</li>
+                <li><strong>估算溶解焓：</strong>30 ≤ ΔH_sol ≤ 50 kJ/mol</li>
+                <li><strong>前置因子：</strong>≈ 1</li>
+                <li><strong>純鉛熔點：</strong>600.61 K</li>
+            </ul>
+            <h3 style="margin-top: 8px;">600.61K 熔點預測溶解度邊界</h3>
+            <ul>
+                <li><strong>下界值：</strong>0.0003 wt%</li>
+                <li><strong>中值估計：</strong>0.0020 wt%</li>
+                <li><strong>上界值：</strong>0.0140 wt%</li>
+            </ul>
+        </div>
+
+        <div class="res-display">
+            <small>相狀態預測結果</small>
+            <span id="out">--</span>
+            <hr style="border: 0.5px solid #000; margin: 8px 0;">
+            <div id="quantRes">
+                下界溶解度：--<br>
+                中值估計值：--<br>
+                上界溶解度：--
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('phaseCanvas');
+    const ctx = canvas.getContext('2d');
+    const cIn = document.getElementById('cIn');
+    const tIn = document.getElementById('tIn');
+    const xZoom = document.getElementById('xZoom');
+
+    const m = { t: 60, r: 50, b: 90, l: 110 };
+    const w = canvas.width - m.l - m.r;
+    const h = canvas.height - m.t - m.b;
+
+    // 物理常數與範圍
+    const R = 8.314;
+    const M_Pb = 207.2;
+    const M_C = 12.011;
+    const T_min = 300;
+    const T_max = 700;    
+    const Tm_Pb = 600.61; 
+
+    // 熱力學核心計算公式 (由 at% 換算為 wt%)
+    function calcWtSolubility(T, dH) {
+        const x_C = Math.exp(-dH / (R * T));
+        return (M_C * x_C) / (M_C * x_C + M_Pb * (1 - x_C)) * 100;
+    }
+
+    // 座標轉換
+    const toX = (v, maxC) => m.l + (v / maxC) * w;
+    const toY = (v) => canvas.height - m.b - ((v - T_min) / (T_max - T_min)) * h;
+    const fromX = (px, maxC) => ((px - m.l) / w) * maxC;
+    const fromY = (py) => T_min + (1 - (py - m.t) / h) * (T_max - T_min);
+
+    // 精準判定當前點位於哪一個相區
+    function getPhaseStatus(C, T) {
+        if (T < T_min || T > T_max || C < 0) return "超出分析範圍";
+        
+        const wtLow = calcWtSolubility(T, 50000);
+        const wtUp = calcWtSolubility(T, 30000);
+        const stateStr = (T > Tm_Pb) ? "Liquid Pb" : "Solid (Pb)";
+
+        if (C < wtLow) {
+            return `${stateStr} 單相區`;
+        } else if (C <= wtUp) {
+            return `${stateStr} + C(石墨) 預測不確定帶`;
+        } else {
+            return `${stateStr} + C(石墨) 兩相共存`;
+        }
+    }
+
+    function drawDiagram() {
+        const maxC = parseFloat(xZoom.value);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        // 畫布字體指定
+        const academicFont = "16px 'Times New Roman', 'BiauKai', 'DFKai-SB', serif";
+        const boldAcademicFont = "bold 18px 'Times New Roman', 'BiauKai', 'DFKai-SB', serif";
+        
+        // 軸標題與外框
+        ctx.fillStyle = "#000"; ctx.strokeStyle = "#000"; ctx.lineWidth = 2;
+        ctx.font = boldAcademicFont; ctx.textAlign = "center";
+        ctx.fillText("碳含量 Weight Percentage Carbon (wt%)", m.l + w/2, canvas.height - 25);
+        
+        ctx.save(); ctx.translate(35, m.t + h/2); ctx.rotate(-Math.PI/2); 
+        ctx.fillText("溫度 Temperature (K)", 0, 0); ctx.restore();
+
+        ctx.beginPath(); ctx.moveTo(m.l, m.t); ctx.lineTo(m.l, canvas.height - m.b); ctx.lineTo(canvas.width - m.r, canvas.height - m.b); ctx.stroke();
+
+        // X 軸刻度
+        ctx.font = academicFont; ctx.lineWidth = 1;
+        for(let i = 0; i <= 5; i++) {
+            const val = (maxC / 5) * i;
+            ctx.beginPath(); ctx.moveTo(toX(val, maxC), canvas.height - m.b); ctx.lineTo(toX(val, maxC), canvas.height - m.b + 8); ctx.stroke();
+            ctx.fillText(val.toFixed(4), toX(val, maxC), canvas.height - m.b + 25);
+        }
+        
+        // Y 軸刻度
+        ctx.textAlign = "right"; ctx.textBaseline = "middle";
+        for(let i = T_min; i <= T_max; i += 50) {
+            ctx.beginPath(); ctx.moveTo(m.l, toY(i)); ctx.lineTo(m.l - 8, toY(i)); ctx.stroke();
+            ctx.fillText(i, m.l - 15, toY(i));
+        }
+
+        // --- 啟用畫布裁切區域限制，防止灰色區域與曲線超出右側框線 ---
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(m.l, m.t, w, h);
+        ctx.clip();
+
+        // 1. 繪製預測不確定性灰色陰影帶 (Solvus Band)
+        ctx.fillStyle = "#e0e0e0";
+        ctx.beginPath();
+        for (let T = T_min; T <= T_max; T += 2) {
+            const wt = calcWtSolubility(T, 30000);
+            if (T === T_min) ctx.moveTo(toX(wt, maxC), toY(T));
+            else ctx.lineTo(toX(wt, maxC), toY(T));
+        }
+        for (let T = T_max; T >= T_min; T -= 2) {
+            const wt = calcWtSolubility(T, 50000);
+            ctx.lineTo(toX(wt, maxC), toY(T));
+        }
+        ctx.closePath();
+        ctx.fill();
+
+        // 2. 繪製三條核心熱力學預測固溶線
+        const profiles = [
+            { dH: 30000, style: [4, 4], width: 1 }, // 上界
+            { dH: 40000, style: [], width: 2 },     // 中值
+            { dH: 50000, style: [4, 4], width: 1 }  // 下界
+        ];
+
+        profiles.forEach(p => {
+            ctx.strokeStyle = "#000"; ctx.lineWidth = p.width; ctx.setLineDash(p.style);
+            ctx.beginPath();
+            for (let T = T_min; T <= T_max; T += 2) {
+                const wt = calcWtSolubility(T, p.dH);
+                if (T === T_min) ctx.moveTo(toX(wt, maxC), toY(T));
+                else ctx.lineTo(toX(wt, maxC), toY(T));
+            }
+            ctx.stroke();
+        });
+        ctx.setLineDash([]); // 恢復實線
+        
+        ctx.restore(); // 解除裁切限制
+        // ------------------------------------------------------------------
+
+        // 3. 繪製鉛的純金屬熔點水平虛線 (Tm_Pb = 600.61 K)
+        ctx.strokeStyle = "#555"; ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
+        ctx.beginPath(); ctx.moveTo(m.l, toY(Tm_Pb)); ctx.lineTo(canvas.width - m.r, toY(Tm_Pb)); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#000"; ctx.font = "italic 13px 'Times New Roman'"; ctx.textAlign = "left";
+        ctx.fillText(`M.P. of Pure Pb (${Tm_Pb} K)`, m.l + 10, toY(Tm_Pb) - 8);
+
+        // 4. 外框線與內部相區標註
+        ctx.lineWidth = 2; ctx.strokeRect(m.l, m.t, w, h);
+        ctx.font = "italic 16px 'Times New Roman', 'BiauKai', 'DFKai-SB', serif"; ctx.textAlign = "center";
+        ctx.fillText("Liquid Pb + C(graphite) 兩相區", m.l + w * 0.6, toY(650));
+        ctx.fillText("(Pb) solid + C(graphite) 兩相區", m.l + w * 0.6, toY(450));
+        
+        ctx.font = "italic 13px 'Times New Roman', 'BiauKai', 'DFKai-SB', serif"; ctx.textAlign = "left";
+        ctx.fillText("α (Pb) 固溶體", m.l + 5, toY(350));
+        ctx.fillText("Liq. 單相", m.l + 5, toY(680));
+    }
+
+    function render() {
+        const maxC = parseFloat(xZoom.value);
+        drawDiagram();
+        
+        const C = parseFloat(cIn.value) || 0;
+        const T = parseFloat(tIn.value) || 0;
+        
+        // 輸出相狀態預測文字
+        document.getElementById('out').innerText = getPhaseStatus(C, T);
+        
+        // 計算數據並更新面板
+        const wLow = calcWtSolubility(T, 50000).toExponential(4);
+        const wMid = calcWtSolubility(T, 40000).toExponential(4);
+        const wUp = calcWtSolubility(T, 30000).toExponential(4);
+        
+        document.getElementById('quantRes').innerHTML = `
+            <strong>溫度 ${T.toFixed(1)} K 下之預測溶解度：</strong><br>
+            • 下界值 (50 kJ): ${wLow} wt%<br>
+            • 中值估 (40 kJ): ${wMid} wt%<br>
+            • 上界值 (30 kJ): ${wUp} wt%
+        `;
+
+        // 繪製動態準星十字虛線與互動紅點
+        const x = toX(C, maxC), y = toY(T);
+        if(C >= 0 && C <= maxC && T >= T_min && T <= T_max) {
+            ctx.setLineDash([5, 5]); ctx.strokeStyle = "#000"; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(x, m.t); ctx.lineTo(x, canvas.height - m.b); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(m.l, y); ctx.lineTo(canvas.width - m.r, y); ctx.stroke();
+            ctx.setLineDash([]); 
+            
+            // 繪製互動紅點
+            ctx.fillStyle = "#ff0000"; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+    }
+
+    // 處理滑鼠點擊與拖曳交互
+    canvas.onmousedown = (e) => {
+        const move = (ev) => {
+            const maxC = parseFloat(xZoom.value);
+            const r = canvas.getBoundingClientRect();
+            const clickedC = fromX(ev.clientX - r.left, maxC);
+            const clickedT = fromY(ev.clientY - r.top);
+            
+            cIn.value = Math.max(0, Math.min(maxC, clickedC)).toFixed(5);
+            tIn.value = Math.max(T_min, Math.min(T_max, Math.round(clickedT)));
+            render();
+        };
+        move(e); window.onmousemove = move; window.onmouseup = () => window.onmousemove = null;
+    };
+
+    cIn.oninput = tIn.oninput = render;
+    xZoom.onchange = render;
+    window.onload = render;
+</script>
+</body>
+</html>
